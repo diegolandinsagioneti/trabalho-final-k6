@@ -1,0 +1,27 @@
+[
+    {
+        "term": "Notebook",
+        "minPrice": 0,
+        "maxPrice": 6000
+    },
+    {
+        "term": "Smartphone",
+        "minPrice": 0,
+        "maxPrice": 6000
+    },
+    {
+        "term": "Headphone",
+        "minPrice": 0,
+        "maxPrice": 6000
+    },
+    {
+        "term": "Monitor",
+        "minPrice": 0,
+        "maxPrice": 6000
+    },
+    {
+        "term": "Gaming",
+        "minPrice": 0,
+        "maxPrice": 6000
+    }
+]
