@@ -1,4 +1,3 @@
-
 # Trabalho Final – Testes de Performance com K6
 
 ## 1. Objetivo
@@ -77,6 +76,8 @@ Mantenha a API em execução durante os testes.
 
 ```text
 trabalho-final-k6/
+├── docs/
+│   └── Relatorio_Bonus_K6.pdf
 ├── src/
 │   └── Código-fonte da API
 ├── test/
@@ -87,8 +88,6 @@ trabalho-final-k6/
 │       ├── data/
 │       │   └── products.json
 │       ├── reports/
-│       │   ├── modelo-aberto.html
-│       │   ├── modelo-fechado.html
 │       │   ├── resultado-geral.html
 │       │   └── resultado-bonus.html
 │       ├── requests/
@@ -234,28 +233,31 @@ Os thresholds definem os critérios de aprovação dos testes de performance.
 
 ```javascript
 const thresholds = {
-    http_req_duration: [
-        `p(95)<=${SLO_MS}`,
-        `max<=${SLO_MS}`
-    ],
-
-    http_req_failed: ['rate<0.01'],
-
+    http_req_duration: [`avg<=${SLO_MS}`],
+    http_req_failed: ['rate<=0.01'],
     checks: ['rate>=0.99'],
-
     dropped_iterations: ['count==0']
 };
 ```
 
-Critérios estabelecidos:
+Os critérios de latência média de até 400 ms e taxa de erros de até 1% também são avaliados individualmente para os endpoints ativos em cada modo:
 
-- Latência P95 de até 400 ms.
-- Latência máxima de até 400 ms.
-- Taxa de erros inferior a 1%.
-- Taxa de checks aprovados igual ou superior a 99%.
-- Nenhuma iteração descartada.
+```javascript
+for (const endpoint of activeEndpoints) {
+    thresholds[`latencia_endpoint{endpoint:${endpoint}}`] = [
+        `avg<=${SLO_MS}`
+    ];
+    thresholds[`erros_endpoint{endpoint:${endpoint}}`] = [
+        'rate<=0.01'
+    ];
+}
+```
 
-Também foram implementados thresholds individuais para cada endpoint, utilizando métricas customizadas e tags.
+O trecho acima destaca os critérios de aprovação. No código também existem thresholds auxiliares `rate>=0` para as métricas `erros_http_5xx`, `erros_http_4xx` e `erros_sem_resposta`, com tags por endpoint, para exibição no resumo sem impor novas condições de reprovação quando há amostras.
+
+Os checks aprovados (mínimo de 99%) e a ausência de iterações descartadas são critérios complementares do projeto. P95, máximo e percentual de respostas individuais acima de 400 ms são indicadores diagnósticos, não critérios obrigatórios de aprovação.
+
+A métrica `http_req_failed` segue a classificação HTTP do K6, enquanto `erros_endpoint` representa falhas nas validações do teste. Nenhuma delas, isoladamente, comprova que a falha foi causada pela aplicação.
 
 ### 8.5. Geração dinâmica de dados únicos
 
@@ -354,7 +356,7 @@ Variáveis disponíveis:
 | ADMIN_PASSWORD | 123456 | Senha de demonstração |
 | CLOSED_VUS | 10 | Usuários virtuais do modelo fechado |
 | OPEN_RATE | 5 | Iterações por segundo do modelo aberto |
-| SLO_MS | 400 | Limite de latência |
+| SLO_MS | 400 | Limite de latência média em ms |
 | MODE | all | Cenário de execução |
 
 Exemplo:
@@ -437,29 +439,28 @@ Arquivo: `test/k6/utils/metrics.js`
 Foram implementadas métricas customizadas utilizando Counter, Trend e Rate.
 
 ```javascript
-export const registeredUsers =
-    new Counter('usuarios_cadastrados');
-
-export const endpointLatency =
-    new Trend('latencia_endpoint', true);
-
-export const endpointErrors =
-    new Rate('erros_endpoint');
-
-export const aboveSlo =
-    new Rate('respostas_acima_slo');
+export const registeredUsers = new Counter('usuarios_cadastrados');
+export const endpointLatency = new Trend('latencia_endpoint', true);
+export const endpointErrors = new Rate('erros_endpoint');
+export const aboveSlo = new Rate('respostas_acima_slo');
+export const serverErrors = new Rate('erros_http_5xx');
+export const clientErrors = new Rate('erros_http_4xx');
+export const noResponseErrors = new Rate('erros_sem_resposta');
 ```
 
 | Métrica | Tipo | Finalidade |
 |---|---|---|
 | usuarios_cadastrados | Counter | Contabilizar cadastros bem-sucedidos |
-| latencia_endpoint | Trend | Registrar o tempo de resposta |
-| erros_endpoint | Rate | Calcular a taxa de falhas nas validações |
-| respostas_acima_slo | Rate | Calcular respostas acima do limite de latência |
+| latencia_endpoint | Trend | Registrar a duração das requisições em milissegundos |
+| erros_endpoint | Rate | Calcular a proporção de requisições com falhas nas validações |
+| respostas_acima_slo | Rate | Calcular a proporção de requisições individuais acima do limite de latência |
+| erros_http_5xx | Rate | Calcular a proporção de respostas HTTP 500 a 599 |
+| erros_http_4xx | Rate | Calcular a proporção de respostas HTTP 400 a 499 |
+| erros_sem_resposta | Rate | Calcular a proporção de requisições sem resposta HTTP (status 0) |
 
-A função `recordMetrics()` registra os resultados utilizando tags de identificação dos endpoints.
+A função `recordMetrics()` registra os resultados utilizando tags de identificação dos endpoints. As taxas são calculadas sobre as requisições registradas nessa função para cada endpoint.
 
-Isso permite analisar individualmente os problemas de desempenho de cada rota.
+As métricas auxiliares permitem investigar a origem das falhas, sem excluir falhas funcionais da métrica `erros_endpoint`. A classificação por código HTTP não comprova sozinha a causa do erro: é necessário verificar a validade da requisição, a resposta e, quando necessário, os logs da API.
 
 ### 8.11. Modelo de carga fechado
 
@@ -570,48 +571,51 @@ O arquivo `main.js` centraliza a configuração e a execução dos cenários.
 
 ## 10. SLO e critérios de aceitação
 
-O SLO estabelecido pelo professor determina que o tempo de resposta deve ser de até 400 ms.
+O enunciado atualizado estabelece os seguintes objetivos de nível de serviço (SLO) para cada endpoint da API:
 
-| Métrica | Critério |
+| Métrica | Critério do professor |
 |---|---|
-| Latência máxima | <= 400 ms |
-| Latência P95 | <= 400 ms |
-| Taxa de erros | < 1% |
+| Latência/duração média | <= 400 ms |
+| Taxa de erros atribuíveis à aplicação | <= 1% |
+
+O projeto utiliza os seguintes critérios complementares e indicadores de diagnóstico:
+
+| Métrica | Critério ou finalidade |
+|---|---|
 | Checks aprovados | >= 99% |
 | Iterações descartadas | 0 |
-| Respostas acima do SLO | 0% |
+| Latência P95 e máxima | Informativas |
+| Respostas individuais acima de 400 ms | Informativa |
+| Erros HTTP 5xx, 4xx e sem resposta | Investigação da origem das falhas |
 
-Os critérios adicionais foram definidos para complementar a avaliação de performance e confiabilidade.
+Os thresholds gerais complementam os thresholds individuais dos endpoints ativos. A aprovação da média global não substitui a avaliação por endpoint.
 
-## 11. Resultado da execução geral
+O threshold de `erros_endpoint` considera todas as falhas de validação e funciona como alerta de qualidade. Para comprovar uma violação do SLO de erros da aplicação, devem ser descartadas, mediante investigação, falhas provocadas por requisições inválidas ou pelo próprio teste. O código HTTP, por si só, não determina a causa raiz.
 
-A execução geral dos modelos fechado e aberto apresentou os seguintes resultados:
+A identificação de pelo menos dois endpoints distintos com média superior a 400 ms e/ou taxa de erros da aplicação superior a 1% constitui o objetivo do bônus.
 
-| Indicador | Resultado |
-|---|---|
-| Duração | 3 minutos e 20 segundos |
-| Requisições HTTP | 2.635 |
-| Checks realizados | 5.269 |
-| Checks aprovados | 100% |
-| Taxa de erros | 0% |
-| Usuários cadastrados | 173 |
-| Iterações concluídas | 474 |
-| Iterações descartadas | 0 |
-| Latência média | 43,69 ms |
-| Latência P95 | 87,21 ms |
-| Latência máxima | 364,79 ms |
+## 11. Resultados das execuções da versão revisada
 
-Resultado: APROVADO.
+| Indicador | Smoke | Fechado | Aberto | Geral | Bônus |
+|---|---:|---:|---:|---:|---:|
+| Duração | 5,6 s | 2m04,7s | 1m | 3m20,2s | 2m40s |
+| Requisições HTTP | 12 | 1.772 | 902 | 2.655 | 12.017 |
+| Checks realizados | 23 | 3.543 | 1.803 | 5.309 | 24.033 |
+| Checks aprovados | 100% | 100% | 100% | 99,96% | 87,21% |
+| Latência média (ms) | 32,73 | 29,48 | 64,51 | 42,09 | 1.040 |
+| P95 (ms) | 83,52 | 76,73 | 72,71 | 75 | 2.510 |
+| Máxima (ms) | 89,73 | 167,23 | 160,91 | 203 | 3.470 |
+| Taxa de erros HTTP | 0% | 0% | 0% | 0,03% | 12,78% |
+| Iterações concluídas | 1 | 177 | 300 | 476 | 4.005 |
+| Iterações descartadas | 0 | 0 | 0 | 0 | 144 |
+| Iterações interrompidas | 0 | 0 | 0 | 0 | 0 |
+| Thresholds | Aprovados | Aprovados | Aprovados | Aprovados | Violados |
 
-Todos os thresholds foram atendidos durante a execução geral.
+Na execução geral, foram cadastrados 175 usuários. Houve uma resposta HTTP 5xx em 476 chamadas de GET /orders (0,21%), causando dois checks reprovados. A taxa permaneceu abaixo de 1%. Todos os thresholds foram atendidos. Os percentuais reproduzem a apresentação do terminal K6; os valores em segundos convertidos para milissegundos são aproximados.
 
 ## 12. Bônus – Investigação de problemas de performance
 
-Foi criado um cenário complementar utilizando o executor `ramping-arrival-rate`.
-
-Arquivo: `test/k6/config/options.js`
-
-Configuração: `bonusScenario`
+O cenário `bonusScenario`, em `test/k6/config/options.js`, utiliza o executor `ramping-arrival-rate`, com taxa inicial de 5 iterações/s, 100 VUs pré-alocados, máximo de 300 VUs e `gracefulStop` de 30 segundos.
 
 ```javascript
 stages: [
@@ -624,115 +628,56 @@ stages: [
 ]
 ```
 
-Características:
+A carga dura 160 segundos e alcança a taxa nominal máxima de 120 requisições/s, considerando três chamadas sequenciais por iteração. O cenário utiliza `openModel(data)`, com reaproveitamento do token do administrador obtido no setup.
 
-- Taxa inicial de 5 iterações por segundo.
-- Taxa máxima de 40 iterações por segundo.
-- Duração de carga de 2 minutos e 40 segundos.
-- 100 usuários virtuais pré-alocados.
-- Limite de 300 usuários virtuais.
-- Taxa nominal máxima de 120 requisições por segundo.
+### 12.1. Resultados por endpoint
 
-O cenário foi executado duas vezes, permitindo verificar a reprodução dos problemas identificados.
-
-### 12.1. Resultados gerais
-
-| Indicador | Execução 1 | Execução 2 |
-|---|---|---|
-| Requisições HTTP | 12.200 | 12.167 |
-| Checks aprovados | 87,08% | 87,67% |
-| Taxa de erros | 12,91% | 12,32% |
-| Latência média | 1.010 ms | 1.020 ms |
-| Latência P95 | 2.500 ms | 2.500 ms |
-| Latência máxima | 2.630 ms | 3.080 ms |
-| Iterações concluídas | 4.066 | 4.055 |
-| Iterações descartadas | 83 | 94 |
+| Endpoint | Média no modelo aberto | Média no bônus | P95 no bônus | Máxima no bônus | Falhas no bônus |
+|---|---:|---:|---:|---:|---:|
+| GET /products | 60,61 ms | 1.210 ms | 2.590 ms | 3.470 ms | 0/4.005 (0%) |
+| GET /search/products | 70,80 ms | 1.780 ms | 2.330 ms | 2.820 ms | 0/4.005 (0%) |
+| GET /orders | 62,54 ms | 122,08 ms | 377,93 ms | 1.550 ms | 1.536/4.005 (38,35%) |
 
 ### 12.2. Problema 1 – GET /products
 
-Problema identificado: lentidão na listagem de produtos sob carga.
-
-| Indicador | Execução 1 | Execução 2 |
-|---|---|---|
-| Latência média | 1.220 ms | 1.210 ms |
-| Latência P95 | 2.510 ms | 2.520 ms |
-| Latência máxima | 2.630 ms | 3.080 ms |
-| Respostas acima de 400 ms | 86,12% | 85,77% |
-| Taxa de erros | 0% | 0% |
-
-Na segunda execução, 3.478 de 4.055 requisições ultrapassaram o SLO.
-
-Apesar de as respostas apresentarem conteúdo válido e status HTTP esperado, o endpoint não atende aos requisitos de tempo de resposta sob a carga aplicada.
-
-Resultado: REPROVADO.
+A requisição GET `/products?page=1&limit=10` valida status 200, lista não vazia e tipos dos campos id, name e price. Todas as 4.005 chamadas passaram nos checks. A média de aproximadamente 1.210 ms é 3,03 vezes o limite de 400 ms. O threshold de latência foi violado.
 
 ### 12.3. Problema 2 – GET /search/products
 
-Problema identificado: lentidão na pesquisa de produtos sob carga.
-
-| Indicador | Execução 1 | Execução 2 |
-|---|---|---|
-| Latência média | 1.760 ms | 1.760 ms |
-| Latência P95 | 2.050 ms | 2.100 ms |
-| Latência máxima | 2.150 ms | 2.640 ms |
-| Respostas acima de 400 ms | 86,57% | 86,65% |
-| Taxa de erros | 0% | 0% |
-
-Na segunda execução, 3.514 de 4.055 requisições ultrapassaram o SLO.
-
-O problema foi reproduzido nas duas execuções.
-
-Resultado: REPROVADO.
+A pesquisa utiliza termos e faixas de preço da massa externa, com parâmetros codificados, paginação e validação de status 200, conteúdo e preço. Todas as 4.005 chamadas passaram nos checks. A média de aproximadamente 1.780 ms é 4,45 vezes o limite de 400 ms. O threshold de latência foi violado.
 
 ### 12.4. Problema 3 – GET /orders
 
-Problema identificado: elevada taxa de erros durante consultas de pedidos sob carga.
+A consulta utiliza o token Bearer obtido no setup e espera status 200 e um array `items`. Foram registradas 1.536 respostas HTTP 5xx em 4.005 chamadas (38,35%), sem erros 4xx nem requisições sem resposta. As 1.536 falhas provocaram 3.072 checks reprovados. A média de 122,08 ms ficou dentro do limite, mas o threshold de falhas foi violado. Trata-se de evidência adicional de falhas do lado do servidor; o código HTTP específico e a causa raiz não foram determinados.
 
-| Indicador | Execução 1 | Execução 2 |
-|---|---|---|
-| Latência média | 64,65 ms | 79,73 ms |
-| Latência P95 | 90,32 ms | 146,66 ms |
-| Latência máxima | 185,45 ms | 1.240 ms |
-| Respostas acima de 400 ms | 0% | 1,65% |
-| Taxa de erros | 38,76% | 36,99% |
-| Requisições com falha | 1.576 | 1.500 |
+### 12.5. Conclusão e limitações
 
-Além da elevada taxa de erros, a segunda execução apresentou 67 requisições com tempo de resposta acima de 400 ms.
+Os dois endpoints de catálogo ultrapassaram a latência média de 400 ms com 0% de falhas de validação, atendendo ao critério numérico de dois endpoints distintos para o bônus. A consulta de pedidos apresentou uma taxa elevada de respostas 5xx como evidência adicional.
 
-O relatório do terminal não detalha os códigos HTTP recebidos nas falhas. Portanto, a causa raiz dos erros não foi determinada.
+Foram registradas 144 iterações descartadas, cerca de 3,47% das 4.149 iterações contabilizadas (concluídas mais descartadas). Essas iterações não representam erros HTTP da aplicação. A carga efetivamente iniciada foi inferior à programada; não houve monitoramento de CPU, memória ou análise de causa raiz que permita atribuir os resultados exclusivamente à API. Os resultados descrevem o ambiente local avaliado.
 
-Resultado: REPROVADO.
-
-### 12.5. Conclusão do cenário bônus
-
-Foram identificados três endpoints que não atenderam aos critérios de aceitação sob a carga aplicada:
-
-- GET /products: latência elevada.
-- GET /search/products: latência elevada.
-- GET /orders: elevada taxa de erros e ocorrências de latência acima do SLO.
-
-Os problemas foram reproduzidos em duas execuções.
-
-Também foram identificadas iterações descartadas, indicando que parte da carga programada não foi iniciada pelo gerador de carga.
-
-As violações dos thresholds demonstram que a API não atendeu aos critérios de performance definidos nesse cenário.
-
-Não foi realizada uma análise de causa raiz nem um monitoramento detalhado dos recursos da máquina. Os resultados representam o comportamento observado no ambiente local de testes.
+O K6 finalizou com violações dos thresholds de checks, dropped_iterations, erros_endpoint de GET /orders, http_req_duration, http_req_failed e latencia_endpoint dos dois endpoints de catálogo. Esse resultado é esperado para a investigação e não deve ser mascarado por alterações nos critérios.
 
 ## 13. Relatórios de execução
 
-Os relatórios HTML estão disponíveis no diretório `test/k6/reports`.
+- [Web Dashboard da execução geral](test/k6/reports/resultado-geral.html)
+- [Web Dashboard do cenário bônus](test/k6/reports/resultado-bonus.html)
+- [Relatório de evidências do bônus (PDF)](docs/Relatorio_Bonus_K6.pdf)
 
-- [Relatório do modelo fechado](test/k6/reports/modelo-fechado.html)
-- [Relatório do modelo aberto](test/k6/reports/modelo-aberto.html)
-- [Relatório da execução geral](test/k6/reports/resultado-geral.html)
-- [Relatório do cenário bônus](test/k6/reports/resultado-bonus.html)
+Abra os arquivos HTML originais em um navegador. Os resultados individuais dos modelos fechado e aberto também estão consolidados na seção 11.
 
-Para visualizar os relatórios, abra os respectivos arquivos HTML no navegador.
+### Gerando relatórios no Windows (CMD)
 
-O relatório do bônus corresponde à segunda execução apresentada na análise.
+Com a API em execução, execute na raiz do projeto:
 
-### Gerando novos relatórios no Windows (CMD)
+```cmd
+if not exist test\k6\reports mkdir test\k6\reports
+set K6_WEB_DASHBOARD=true
+set K6_WEB_DASHBOARD_EXPORT=test/k6/reports/resultado-geral.html
+k6 run -e MODE=all test/k6/main.js
+```
+
+Para o cenário bônus:
 
 ```cmd
 set K6_WEB_DASHBOARD=true
@@ -740,17 +685,11 @@ set K6_WEB_DASHBOARD_EXPORT=test/k6/reports/resultado-bonus.html
 k6 run -e MODE=bonus test/k6/main.js
 ```
 
-A execução pode sobrescrever o relatório anterior.
+Para gerar relatórios individuais, utilize `MODE=closed` ou `MODE=open` e altere o nome de exportação para `modelo-fechado.html` ou `modelo-aberto.html`, respectivamente. A exportação exige uma versão do K6 compatível com Web Dashboard e pode sobrescrever arquivos existentes. A violação de thresholds pode produzir código de saída diferente de zero mesmo com relatório gerado.
 
 ## 14. Conclusão
 
-O projeto contemplou todos os 13 conceitos obrigatórios solicitados no desafio de testes de performance com K6.
-
-Foram implementados modelos de carga aberto e fechado, geração dinâmica de dados, autenticação com reaproveitamento de token, validações funcionais, métricas customizadas, thresholds, variáveis de ambiente, massa de dados externa e modularização.
-
-A execução geral demonstrou que a API atende aos critérios de aceitação na carga inicial.
-
-Entretanto, a execução complementar com carga progressiva identificou problemas de desempenho e confiabilidade em três endpoints, demonstrando a importância da realização de testes de performance em diferentes condições de carga.
+O projeto contempla os 13 conceitos obrigatórios descritos na seção 8. O Smoke Test e os modelos fechado, aberto e geral atenderam aos thresholds configurados. O cenário de carga progressiva evidenciou degradação de desempenho em dois endpoints de catálogo e respostas HTTP 5xx na consulta de pedidos. Os resultados e as limitações estão documentados neste README e no relatório complementar do bônus.
 
 ## 15. Referências
 

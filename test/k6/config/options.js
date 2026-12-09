@@ -23,14 +23,12 @@ const endpoints = [
 
 // Thresholds gerais
 const thresholds = {
-
     http_req_duration: [
-        `p(95)<=${SLO_MS}`,
-        `max<=${SLO_MS}`
+        `avg<=${SLO_MS}`
     ],
 
     http_req_failed: [
-        'rate<0.01'
+        'rate<=0.01'
     ],
 
     checks: [
@@ -58,20 +56,32 @@ for (const endpoint of activeEndpoints) {
     thresholds[
         `latencia_endpoint{endpoint:${endpoint}}`
     ] = [
-        `p(95)<=${SLO_MS}`,
-        `max<=${SLO_MS}`
+        `avg<=${SLO_MS}`
     ];
 
     thresholds[
         `erros_endpoint{endpoint:${endpoint}}`
     ] = [
-        'rate<0.01'
+        'rate<=0.01'
+    ];
+
+    // Metricas auxiliares para investigacao
+    thresholds[
+        `erros_http_5xx{endpoint:${endpoint}}`
+    ] = [
+        'rate>=0'
     ];
 
     thresholds[
-        `respostas_acima_slo{endpoint:${endpoint}}`
+        `erros_http_4xx{endpoint:${endpoint}}`
     ] = [
-        'rate==0'
+        'rate>=0'
+    ];
+
+    thresholds[
+        `erros_sem_resposta{endpoint:${endpoint}}`
+    ] = [
+        'rate>=0'
     ];
 }
 
